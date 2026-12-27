@@ -17,13 +17,22 @@ _adam7 = ((0, 0, 8, 8),
           (0, 1, 1, 2))
 
 
+def _bytes_per_pixel(header: ChunkIHDR) -> int:
+    # PNG spec Section 9.2: bytes per complete pixel, rounded up to 1.
+    return max(1, (header.pixel_len * header.bit_depth + 7) // 8)
+
+
+def _scanline_width(header: ChunkIHDR, pixel_count: int) -> int:
+    return (pixel_count * header.pixel_len * header.bit_depth + 7) // 8
+
+
 def apply_filter(header: ChunkIHDR, filter_type: int, scanline: bytes, previous: Optional[bytes] = None) -> bytes:
     result = bytearray(scanline)
 
     if filter_type == 0:
         return result
 
-    fu = max(1, header.pixel_len)
+    fu = _bytes_per_pixel(header)
 
     if not previous:
         if filter_type == 2:  # up
@@ -93,7 +102,7 @@ def undo_filter(header: ChunkIHDR, filter_type: int, scanline: bytes, previous: 
     if filter_type == 0:
         return result
 
-    fu = max(1, header.pixel_len)
+    fu = _bytes_per_pixel(header)
 
     if not previous:
         previous = [0]*len(scanline)
@@ -188,7 +197,7 @@ def deinterlace(header: ChunkIHDR, raw):
         ppr = int(math.ceil((header.width-xstart)/float(xstep)))
 
         # Row size in bytes for this pass.
-        row_size = int(math.ceil(header.pixel_len * ppr))
+        row_size = _scanline_width(header, ppr)
 
         for _ in range(ystart, header.height, ystep):
             try:
@@ -229,8 +238,8 @@ class ImageData:
             self._scanlines = list(deinterlace(self.header, self.data))
             logging.debug('%d interlaced scanlines loaded', len(self._scanlines))
         else:
-            # line_width = pixel_count_in_line * bytes_count_by_pixel + the_filter_byte
-            line_width = self.header.width * self.header.pixel_len
+            # Scanline byte length excluding the leading filter byte.
+            line_width = _scanline_width(self.header, self.header.width)
             logging.debug('%d bytes per scanline', line_width)
 
             recon = None
@@ -328,20 +337,29 @@ class ImageData:
     def _get_pixels(self, row):
         pixels = []
         px_len = self.header.pixel_len
+        bit_depth = self.header.bit_depth
 
         if self.palette:
-            pixels = [self.palette[i] for i in row]
-        else:
-            px = []
-            bit_depth = self.header.bit_depth
-            for val in BitArray(row, bit_depth):
-                if bit_depth != 8:
-                    # shrink value between 0 and 255
-                    val = val * (2**bit_depth - 1)
-                px.append(val)
-                if len(px) == px_len:
-                    pixels.append(tuple(px))
-                    px = []
+            for idx in BitArray(row, bit_depth):
+                if len(pixels) >= self.header.width:
+                    break
+                pixels.append(self.palette[idx])
+            return pixels
+
+        px = []
+        for val in BitArray(row, bit_depth):
+            if bit_depth > 8:
+                # shrink value between 0 and 255
+                val = val >> (bit_depth - 8)
+            elif bit_depth < 8:
+                # scale value between 0 and 255
+                val = (val * 255) // (2**bit_depth - 1)
+            px.append(val)
+            if len(px) == px_len:
+                pixels.append(tuple(px))
+                if len(pixels) >= self.header.width:
+                    break
+                px = []
         return pixels
 
     def _save_pixels(self, row_data) -> bytes:
