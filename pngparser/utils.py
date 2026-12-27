@@ -84,6 +84,6 @@ class BitArray(collections.abc.Iterator):
         return self
 
     def __next__(self):
-        if self.pos >= len(self.bytes):
+        if self.pos >= len(self.bytes) and self.bcount <= 0:
             raise StopIteration
         return self.read()
